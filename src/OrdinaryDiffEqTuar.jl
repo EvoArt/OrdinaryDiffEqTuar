@@ -121,7 +121,7 @@ end
 
 # What multiplies the step length, given the error of this step and of the last accepted one
 function _step_factor(err, last)
-    q = err^0.14 / last^0.08 / 0.9
+    q = exp(0.14 * log(err) - 0.08 * log(last)) / 0.9
     return 1 / clamp(q, 0.1, 5.0)
 end
 
