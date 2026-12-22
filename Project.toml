@@ -1,0 +1,9 @@
+name = "OrdinaryDiffEqTuar"
+uuid = "6d0c5a52-8d0b-4b7e-9a51-3f6c0c1b7e2d"
+authors = ["Arthur Newbury"]
+version = "0.1.0"
+
+# The part of OrdinaryDiffEq.jl that Tuar's packages need. To load it as `using OrdinaryDiffEq`,
+# say in the environment's Project.toml:
+#     [tuar.replace]
+#     OrdinaryDiffEq = "OrdinaryDiffEqTuar"
