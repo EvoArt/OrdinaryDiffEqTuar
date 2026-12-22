@@ -17,6 +17,7 @@ export ODEProblem, ODESolution, Tsit5, solve, remake
 The equation `du/dt = f(u, p, t)`, where `f` returns a new vector, from `u0` over
 `tspan = (t0, t1)` with parameters `p`. For a few variables, give `u0` and return `f`'s result as
 fixed-size vectors (`SA[...]`, from StaticArrays): it is much faster, in gradients above all.
+For many variables, give an `f!(du, u, p, t)` that fills `du` instead: no vectors are allocated.
 """
 ODEProblem(f, u0, tspan) = ODEProblem(f, u0, tspan, 0.0)
 ODEProblem(f, u0, tspan, p) = (; f, u0, tspan, p)
@@ -81,7 +82,7 @@ function solve(prob, alg = Tsit5(); saveat = nothing, reltol = 1.0e-3, abstol = 
         return ODESolution(t, values, ok)
     end
     times = _times(saveat, t0, t1)
-    values = _at_times(prob.f, u0, prob.p, t0, t1, times, reltol, abstol, dt, maxiters)
+    values = _solve_at(prob.f, u0, prob.p, t0, t1, times, reltol, abstol, dt, maxiters)
     return ODESolution(times, values, isfinite(values[1, length(times)]))
 end
 
@@ -183,19 +184,128 @@ function _at_times(f, u0, p, t0, t1, times, reltol, abstol, dt, maxiters)
     return out
 end
 
+# `f!(du, u, p, t)` or `f(u, p, t)`? (`applicable` is written in the branch itself, where the
+# compiler knows its answer and leaves the other branch out; fixed-size vectors are never filled)
+function _solve_at(f, u0, p, t0, t1, times, reltol, abstol, dt, maxiters)
+    if applicable(f, u0, u0, p, t0)
+        return _at_times_inplace(f, u0, p, t0, t1, times, reltol, abstol, dt, maxiters)
+    end
+    return _at_times(f, u0, p, t0, t1, times, reltol, abstol, dt, maxiters)
+end
+function _solve_at(f, u0::StaticArray, p, t0, t1, times, reltol, abstol, dt, maxiters)
+    return _at_times(f, u0, p, t0, t1, times, reltol, abstol, dt, maxiters)
+end
+
+function _starting_step(f, u, p, t, reltol, abstol, span)
+    if applicable(f, u, u, p, t)
+        return _first_step_inplace(f, u, p, t, reltol, abstol, span)
+    end
+    return _first_step(f, u, p, t, f(u, p, t), reltol, abstol, span)
+end
+function _starting_step(f, u::StaticArray, p, t, reltol, abstol, span)
+    return _first_step(f, u, p, t, f(u, p, t), reltol, abstol, span)
+end
+
+function _first_step_inplace(f!, u, p, t, reltol, abstol, span)
+    g = (u, p, t) -> (du = zeros(length(u)); f!(du, u, p, t); du)
+    return _first_step(g, u, p, t, g(u, p, t), reltol, abstol, span)
+end
+
+# `_at_times` for `f!(du, u, p, t)`: the same steps, in vectors used over and over
+function _at_times_inplace(f!, u0, p, t0, t1, times, reltol, abstol, dt, maxiters)
+    d = length(u0)
+    n = length(times)
+    out = fill(NaN, d, n)
+    next = 1
+    while next <= n && times[next] <= t0
+        for i in 1:d
+            out[i, next] = u0[i]
+        end
+        next += 1
+    end
+    u = [x for x in u0]
+    w, v, k1, k2, k3, k4, k5, k6, k7 = zeros(d), zeros(d), zeros(d), zeros(d), zeros(d), zeros(d), zeros(d), zeros(d), zeros(d)
+    t = t0
+    h = dt > 0 ? dt : _first_step_inplace(f!, u, p, t, reltol, abstol, t1 - t0)
+    f!(k1, u, p, t)
+    last = 1.0e-4
+    iter = 0
+    going = next <= n
+    while going
+        iter += 1
+        h = min(h, t1 - t)
+        for i in 1:d
+            w[i] = u[i] + h * (0.161 * k1[i])
+        end
+        f!(k2, w, p, t + 0.161 * h)
+        for i in 1:d
+            w[i] = u[i] + h * (-0.008480655492356989 * k1[i] + 0.335480655492357 * k2[i])
+        end
+        f!(k3, w, p, t + 0.327 * h)
+        for i in 1:d
+            w[i] = u[i] + h * (2.8971530571054935 * k1[i] - 6.359448489975075 * k2[i] + 4.3622954328695815 * k3[i])
+        end
+        f!(k4, w, p, t + 0.9 * h)
+        for i in 1:d
+            w[i] = u[i] + h * (5.325864828439257 * k1[i] - 11.748883564062828 * k2[i] + 7.4955393428898365 * k3[i] - 0.09249506636175525 * k4[i])
+        end
+        f!(k5, w, p, t + 0.9800255409045097 * h)
+        for i in 1:d
+            w[i] = u[i] + h * (5.86145544294642 * k1[i] - 12.92096931784711 * k2[i] + 8.159367898576159 * k3[i] - 0.071584973281401 * k4[i] - 0.028269050394068383 * k5[i])
+        end
+        f!(k6, w, p, t + h)
+        for i in 1:d
+            v[i] = u[i] + h * (0.09646076681806523 * k1[i] + 0.01 * k2[i] + 0.4798896504144996 * k3[i] + 1.379008574103742 * k4[i] - 3.290069515436081 * k5[i] + 2.324710524099774 * k6[i])
+        end
+        f!(k7, v, p, t + h)
+        s = 0.0
+        for i in 1:d
+            e = h * (-0.00178001105222577714 * k1[i] - 0.0008164344596567469 * k2[i] + 0.007880878010261995 * k3[i] - 0.1447110071732629 * k4[i] + 0.5823571654525552 * k5[i] - 0.45808210592918697 * k6[i] + 0.015151515151515152 * k7[i])
+            s += (e / (abstol + max(abs(u[i]), abs(v[i])) * reltol))^2
+        end
+        err = sqrt(s / d)
+        if err <= 1.0
+            stop = t + h >= t1 - 1.0e-12 * abs(t1) ? t1 : t + h
+            while next <= n && times[next] <= stop
+                at = _between((times[next] - t) / h, h, u, k1, k2, k3, k4, k5, k6, k7)
+                for i in 1:d
+                    out[i, next] = at[i]
+                end
+                next += 1
+            end
+            for i in 1:d
+                u[i] = v[i]
+                k1[i] = k7[i]
+            end
+            t = t + h
+            err = max(err, 1.0e-10)
+            h = h * _step_factor(err, last)
+            last = max(err, 1.0e-4)
+            going = next <= n && stop < t1
+        elseif isfinite(err)
+            h = h * min(1.0, _step_factor(err, last))
+        else
+            h = h * 0.2
+        end
+        if iter >= maxiters || h < 1.0e-14 * max(1.0, abs(t))
+            going = false
+        end
+    end
+    return out
+end
+
 _like(u0::StaticArray, u) = typeof(u0)(u...)
 _like(u0, u) = u
 function _all_steps(f, u0, p, t0, t1, reltol, abstol, dt, maxiters)
     times, states = [t0], [[v for v in u0]]
-    k1 = f(u0, p, t0)
-    h = dt > 0 ? dt : _first_step(f, u0, p, t0, k1, reltol, abstol, t1 - t0)
+    h = dt > 0 ? dt : _starting_step(f, u0, p, t0, reltol, abstol, t1 - t0)
     # one step at a time: from the last state to the next the solver accepts
     while times[end] < t1 && length(times) < maxiters
         t = times[end]
         step = min(h, t1 - t)
         last = NaN
         for _ in 1:60
-            y = _at_times(f, _like(u0, states[end]), p, t, t + step, [t + step], reltol, abstol, step, 1)
+            y = _solve_at(f, _like(u0, states[end]), p, t, t + step, [t + step], reltol, abstol, step, 1)
             last = y[1, 1]
             isfinite(last) && (push!(times, t + step); push!(states, y[:, 1]); break)
             step /= 2

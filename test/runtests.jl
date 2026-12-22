@@ -46,4 +46,18 @@ lv(u, p, t) = [u[1] * (p[1] - p[2] * u[2]), u[2] * (p[3] * u[1] - p[4])]
     sloss(θ) = (s = solve(ODEProblem(slv, SA[θ[5], θ[6]], (0.0, 20.0), θ[1:4]), Tsit5(); saveat = 1.0, reltol = 1e-8, abstol = 1e-8);
                 sum(abs2(log(s[1, k]) - 3) + s[2, k] for k in 1:21))
     @test gradient(sloss, θ) ≈ g rtol = 1e-8
+    # `f!(du, u, p, t)`: the same answers, gradients included
+    function lv!(du, u, p, t)
+        du[1] = u[1] * (p[1] - p[2] * u[2])
+        du[2] = u[2] * (p[3] * u[1] - p[4])
+        nothing
+    end
+    prob = ODEProblem(lv!, [30.0, 4.0], (0.0, 20.0), p)
+    @test Array(solve(prob, Tsit5(); saveat = 5.0, reltol = 1e-10, abstol = 1e-10)) ≈ reference rtol = 1e-8
+    @test solve(prob, Tsit5()).t == solve(ODEProblem(lv, [30.0, 4.0], (0.0, 20.0), p), Tsit5()).t
+    anonymous = ODEProblem((du, u, p, t) -> (du[1] = -p * u[1]; nothing), [2.0], (0.0, 1.0), 3.0)
+    @test solve(anonymous, Tsit5(); saveat = 0.5, reltol = 1e-9, abstol = 1e-9)[1, 3] ≈ 2exp(-3) rtol = 1e-7
+    iloss(θ) = (s = solve(ODEProblem(lv!, θ[5:6], (0.0, 20.0), θ[1:4]), Tsit5(); saveat = 1.0, reltol = 1e-8, abstol = 1e-8);
+                sum(abs2(log(s[1, k]) - 3) + s[2, k] for k in 1:21))
+    @test gradient(iloss, θ) ≈ g rtol = 1e-8
 end
